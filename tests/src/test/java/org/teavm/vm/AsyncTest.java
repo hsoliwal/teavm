@@ -52,6 +52,30 @@ public class AsyncTest {
         assertEquals(23, getPrimitive());
     }
 
+    @Test
+    @AsyncEnabled
+    public void suspensionInNestedConditionalAfterSuspendingOperand() {
+        assertEquals(24, addNestedConditional(true, true));
+        assertEquals(25, addNestedConditional(false, true));
+        assertEquals(46, addNestedConditional(false, false));
+    }
+
+    private int addNestedConditional(boolean first, boolean second) {
+        return getPrimitive() + (first ? 1 : (second ? 2 : getPrimitive()));
+    }
+
+    @Test
+    @AsyncEnabled
+    public void suspensionInShortCircuitConditionAfterSuspendingOperand() {
+        assertEquals(24, addShortCircuitCondition(true, true));
+        assertEquals(25, addShortCircuitCondition(false, true));
+        assertEquals(26, addShortCircuitCondition(false, false));
+    }
+
+    private int addShortCircuitCondition(boolean first, boolean second) {
+        return getPrimitive() + (first ? 1 : (second && getPrimitive() > 1 ? 2 : 3));
+    }
+
     @Async
     private native int getPrimitive();
 
@@ -293,6 +317,121 @@ public class AsyncTest {
             EventQueue.offer(() -> callback.complete(result));
         } else {
             Window.setTimeout(() -> callback.complete(result), 0);
+        }
+    }
+
+    @Test
+    @AsyncEnabled
+    public void interfaceCallToInheritedSuspendingMethod() throws InterruptedException {
+        SuspendingCall[] calls = { new InheritsSuspending(), new PlainCall(), new InheritsSuspending() };
+        var sb = new StringBuilder();
+        for (var i = 0; i < calls.length; ++i) {
+            sb.append(callThroughInterface(calls[i], i + 2, sb)).append(' ');
+        }
+        assertEquals("[614 [421 [1228 ", sb.toString());
+    }
+
+    private static int callThroughInterface(SuspendingCall call, int x, StringBuilder sb)
+            throws InterruptedException {
+        var before = x * 7;
+        sb.append('[');
+        var result = call.m(x);
+        return before + result * 100;
+    }
+
+    @Test
+    @AsyncEnabled
+    public void earlyExitFromSuspendingThenArm() {
+        assertEquals(1, choose(true, true));
+        assertEquals(2, choose(true, false));
+        assertEquals(3, choose(false, true));
+        assertEquals(3, choose(false, false));
+    }
+
+    private int choose(boolean first, boolean early) {
+        int result;
+        done: {
+            if (first) {
+                returnSamePrimitive(-1);
+                result = 1;
+                if (early) {
+                    break done;
+                }
+                result = 2;
+            } else {
+                result = 3;
+            }
+        }
+        return result;
+    }
+
+    @Test
+    @AsyncEnabled
+    public void earlyExitFromNestedSuspendingThenArm() {
+        assertEquals(1, chooseNested(true, true, true));
+        assertEquals(2, chooseNested(true, true, false));
+        assertEquals(3, chooseNested(true, false, true));
+        assertEquals(3, chooseNested(true, false, false));
+        assertEquals(4, chooseNested(false, true, true));
+        assertEquals(4, chooseNested(false, true, false));
+        assertEquals(4, chooseNested(false, false, true));
+        assertEquals(4, chooseNested(false, false, false));
+    }
+
+    private int chooseNested(boolean outer, boolean inner, boolean early) {
+        int result;
+        done: {
+            if (outer) {
+                if (inner) {
+                    returnSamePrimitive(-1);
+                    result = 1;
+                    if (early) {
+                        break done;
+                    }
+                    result = 2;
+                } else {
+                    result = returnSamePrimitive(3);
+                }
+            } else {
+                result = returnSamePrimitive(4);
+            }
+        }
+        return result;
+    }
+
+    @Test
+    @AsyncEnabled
+    public void valueProducingNestedSuspendingConditional() {
+        assertEquals(11, chooseValue(true, true));
+        assertEquals(12, chooseValue(true, false));
+        assertEquals(13, chooseValue(false, true));
+        assertEquals(13, chooseValue(false, false));
+    }
+
+    private int chooseValue(boolean outer, boolean inner) {
+        // The left operand remains on the stack while the nested conditional suspends.
+        return returnSamePrimitive(10) 
+                + (outer ? (inner ? returnSamePrimitive(1) : returnSamePrimitive(2)) : returnSamePrimitive(3));
+    }
+
+    interface SuspendingCall {
+        int m(int x) throws InterruptedException;
+    }
+
+    static class SuspendingBase {
+        public int m(int x) throws InterruptedException {
+            Thread.sleep(5);
+            return x * 3;
+        }
+    }
+
+    static final class InheritsSuspending extends SuspendingBase implements SuspendingCall {
+    }
+
+    static final class PlainCall implements SuspendingCall {
+        @Override
+        public int m(int x) {
+            return x + 1;
         }
     }
 

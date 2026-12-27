@@ -16,6 +16,7 @@
 package org.teavm.runtime;
 
 import java.util.Arrays;
+import org.teavm.classlib.PlatformDetector;
 import org.teavm.interop.AsyncCallback;
 import org.teavm.interop.StaticInit;
 import org.teavm.interop.Unmanaged;
@@ -44,8 +45,10 @@ public final class Fiber {
     private boolean isPendingResume;
     private boolean daemon;
 
-    private static Fiber current;
+    static Fiber current;
     private static PendingCall lastPendingCall;
+
+    public Object threadObject;
 
     private Fiber(FiberRunner runner, boolean daemon) {
         this.runner = runner;
@@ -192,6 +195,56 @@ public final class Fiber {
     }
 
     @Unmanaged
+    public static Object currentThread() {
+        if (PlatformDetector.isRuntimeAsync()) {
+            if (PlatformDetector.isC()) {
+                return CFiber.currentThread();
+            } else if (PlatformDetector.isWebAssemblyGC()) {
+                return WasmFiber.currentThread();
+            }
+        }
+        return current != null ? current.threadObject : null;
+    }
+
+    @Unmanaged
+    public static Object currentObj() {
+        if (PlatformDetector.isRuntimeAsync()) {
+            if (PlatformDetector.isC()) {
+                return CFiber.currentObj();
+            } else if (PlatformDetector.isWebAssemblyGC()) {
+                return WasmFiber.currentObj();
+            }
+        }
+        return Thread.currentThread();
+    }
+
+    @Unmanaged
+    public static void pinThread(Object thread) {
+        if (PlatformDetector.isRuntimeAsync()) {
+            if (PlatformDetector.isC()) {
+                CFiber.pinThread(thread);
+            } else if (PlatformDetector.isWebAssemblyGC()) {
+                WasmFiber.pinThread(thread);
+            }
+        } else {
+            current.threadObject = thread;
+        }
+    }
+
+    @Unmanaged
+    public static void increaseUserFiberCount() {
+        if (PlatformDetector.isRuntimeAsync()) {
+            if (PlatformDetector.isC()) {
+                CFiber.increaseUserFiberCount();
+            } else if (PlatformDetector.isWebAssemblyGC()) {
+                WasmFiber.increaseUserFiberCount();
+            }
+        } else {
+            userThreadCount++;
+        }
+    }
+
+    @Unmanaged
     public boolean isSuspending() {
         return state == STATE_SUSPENDING;
     }
@@ -252,13 +305,19 @@ public final class Fiber {
     }
 
     public static Object suspend(AsyncCall call) throws Throwable {
+        if (PlatformDetector.isRuntimeAsync()) {
+            if (PlatformDetector.isC()) {
+                return CFiber.suspend(call);
+            } else if (PlatformDetector.isWebAssemblyGC()) {
+                return WasmFiber.suspend(call);
+            }
+        }
         Fiber fiber = current();
         if (fiber == null) {
             throw new IllegalStateException("Suspension point reached from non-threading context "
                     + "(perhaps, from native JS method). See https://teavm.org/docs/runtime/coroutines.html "
                     + "('Interaction with JavaScript' section)");
         }
-        Thread javaThread = Thread.currentThread();
         if (fiber.isResuming()) {
             fiber.state = STATE_RUNNING;
             // Take the outcome of this call and clear it, so that it does not leak into a later call. Without
@@ -275,7 +334,7 @@ public final class Fiber {
         current = null;
         try {
             var pendingCall = new PendingCall(call, lastPendingCall);
-            pendingCall.callback = new AsyncCallbackImpl(pendingCall, javaThread, fiber);
+            pendingCall.callback = new AsyncCallbackImpl(pendingCall, fiber);
             call.run(pendingCall.callback);
             if (pendingCall.callback.state == AsyncCallbackImpl.RESOLVED_WITH_VALUE) {
                 return pendingCall.callback.resolvedResult;
@@ -301,22 +360,18 @@ public final class Fiber {
         static final int RESOLVED_WITH_EXCEPTION = 3;
 
         PendingCall pendingCall;
-        Thread javaThread;
         Fiber fiber;
         int state;
         Object resolvedResult;
 
-        AsyncCallbackImpl(PendingCall pendingCall, Thread javaThread, Fiber fiber) {
+        AsyncCallbackImpl(PendingCall pendingCall, Fiber fiber) {
             this.pendingCall = pendingCall;
-            this.javaThread = javaThread;
             this.fiber = fiber;
         }
 
         @Override
         public void complete(Object result) {
             if (state == SUSPENDED) {
-                setCurrentThread(javaThread);
-                javaThread = null;
                 Fiber fiber = this.fiber;
                 this.fiber = null;
                 fiber.result = result;
@@ -331,8 +386,6 @@ public final class Fiber {
         @Override
         public void error(Throwable e) {
             if (state == SUSPENDED) {
-                setCurrentThread(javaThread);
-                javaThread = null;
                 Fiber fiber = this.fiber;
                 this.fiber = null;
                 fiber.exception = e;
@@ -358,10 +411,16 @@ public final class Fiber {
         }
     }
 
-    static native void setCurrentThread(Thread thread);
-
     public static void start(FiberRunner runner, boolean daemon) {
-        new Fiber(runner, daemon).start();
+        if (PlatformDetector.isRuntimeAsync()) {
+            if (PlatformDetector.isC()) {
+                CFiber.startFiber(runner, daemon);
+            } else if (PlatformDetector.isWebAssemblyGC()) {
+                WasmFiber.startFiber(runner, daemon);
+            }
+        } else {
+            new Fiber(runner, daemon).start();
+        }
     }
 
     static void startMain(String[] args) {

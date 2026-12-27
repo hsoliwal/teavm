@@ -302,6 +302,13 @@ public class DaemonBuildStrategy implements BuildStrategy {
     }
 
     @Override
+    public void setRuntimeAsync(boolean runtimeAsync) {
+        if (!runtimeAsync) {
+            args.add("--no-runtime-async");
+        }
+    }
+
+    @Override
     public BuildResult build() throws BuildException {
         var command = new ArrayList<String>();
         command.add(javaCommand);

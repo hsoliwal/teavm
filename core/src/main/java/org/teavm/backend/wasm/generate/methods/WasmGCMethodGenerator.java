@@ -29,6 +29,7 @@ import org.teavm.backend.wasm.BaseWasmFunctionRepository;
 import org.teavm.backend.wasm.WasmFunctionTypes;
 import org.teavm.backend.wasm.generate.WasmGCInitializerContributor;
 import org.teavm.backend.wasm.generate.WasmGCNameProvider;
+import org.teavm.backend.wasm.generate.classes.WasmGCClassInfo;
 import org.teavm.backend.wasm.generate.classes.WasmGCClassInfoProvider;
 import org.teavm.backend.wasm.generate.classes.WasmGCStandardClasses;
 import org.teavm.backend.wasm.generate.classes.WasmGCSupertypeFunctionProvider;
@@ -37,12 +38,14 @@ import org.teavm.backend.wasm.generate.strings.WasmGCStringProvider;
 import org.teavm.backend.wasm.intrinsics.WasmGCBodyIntrinsic;
 import org.teavm.backend.wasm.intrinsics.WasmGCInlineIntrinsic;
 import org.teavm.backend.wasm.model.WasmFunction;
+import org.teavm.backend.wasm.model.WasmGlobal;
 import org.teavm.backend.wasm.model.WasmModule;
 import org.teavm.backend.wasm.model.WasmType;
 import org.teavm.backend.wasm.model.instruction.WasmBreak;
 import org.teavm.backend.wasm.model.instruction.WasmCatchClause;
 import org.teavm.backend.wasm.model.instruction.WasmInstructionBuilder;
 import org.teavm.backend.wasm.model.instruction.WasmInstructionList;
+import org.teavm.backend.wasm.model.instruction.WasmInt32Constant;
 import org.teavm.backend.wasm.model.instruction.WasmReturn;
 import org.teavm.backend.wasm.model.instruction.WasmUnreachable;
 import org.teavm.backend.wasm.optimization.WasmDeadCodeEliminator;
@@ -57,6 +60,7 @@ import org.teavm.diagnostics.Diagnostics;
 import org.teavm.interop.Async;
 import org.teavm.interop.Export;
 import org.teavm.interop.Import;
+import org.teavm.interop.StaticInit;
 import org.teavm.model.CallLocation;
 import org.teavm.model.ClassHierarchy;
 import org.teavm.model.ElementModifier;
@@ -77,6 +81,13 @@ import org.teavm.parsing.resource.ResourceProvider;
 import org.teavm.vm.intrinsic.IntrinsicProvider;
 
 public class WasmGCMethodGenerator implements BaseWasmFunctionRepository {
+    private static final MethodReference MONITOR_ENTER = new MethodReference(Object.class, "monitorEnter",
+            Object.class, void.class);
+    private static final MethodReference MONITOR_EXIT = new MethodReference(Object.class, "monitorExit",
+            Object.class, void.class);
+    private static final int CLASS_INIT_NOT_STARTED = 0;
+    private static final int CLASS_INIT_IN_PROGRESS = 1;
+    private static final int CLASS_INIT_DONE = 2;
     private WasmModule module;
     private ClassHierarchy hierarchy;
     private ListableClassHolderSource classes;
@@ -108,6 +119,7 @@ public class WasmGCMethodGenerator implements BaseWasmFunctionRepository {
     private Set<MethodReference> asyncMethods = Set.of();
     private Set<MethodReference> asyncSplitMethods = Set.of();
     private CoroutineTransformation coroutineTransformation;
+    private boolean runtimeAsync;
 
     public WasmGCMethodGenerator(
             WasmModule module,
@@ -147,6 +159,10 @@ public class WasmGCMethodGenerator implements BaseWasmFunctionRepository {
 
     public void setAsyncMethods(Set<MethodReference> asyncMethods) {
         this.asyncMethods = asyncMethods;
+    }
+
+    public void setRuntimeAsync(boolean runtimeAsync) {
+        this.runtimeAsync = runtimeAsync;
     }
 
     public void setAsyncSplitMethods(Set<MethodReference> asyncSplitMethods) {
@@ -336,6 +352,7 @@ public class WasmGCMethodGenerator implements BaseWasmFunctionRepository {
         addInitializerErase(method, function);
         
         var codeGen = new WasmCodeGenerator(context, asyncSplitMethods);
+        codeGen.setRuntimeAsync(runtimeAsync);
         wrapSynchronizedMethod(method, codeGen, function, firstVar, isSuspend);
         new WasmDeadCodeEliminator().optimize(function);
         if (function.getBody().getLast() instanceof WasmReturn) {
@@ -406,9 +423,17 @@ public class WasmGCMethodGenerator implements BaseWasmFunctionRepository {
                 .call(classInfoType.classObjectFunction());
     }
 
+    /*
+     * Null constant shared between several instructions may get contradictory types (since in Wasm GC
+     * even null has a type), so we give each instruction its own null constant, inserted right before it.
+     * Phi inputs are left intact: WasmCodeGenerator takes type of null from the phi receiver.
+     * We don't insert anything for phi inputs, since otherwise we'd have to care about position of
+     * definition of exception handler phi inputs within protected block.
+     */
     private void eliminateMultipleNullConstantUsages(Program program) {
         var nulls = new boolean[program.variableCount()];
-        var usageCount = new int[program.variableCount()];
+        var insnUsageCount = new int[program.variableCount()];
+        var phiUsageCount = new int[program.variableCount()];
         var locations = new TextLocation[program.variableCount()];
         var usageExtractor = new UsageExtractor();
         for (var block : program.getBasicBlocks()) {
@@ -417,7 +442,7 @@ public class WasmGCMethodGenerator implements BaseWasmFunctionRepository {
                 var usedVars = usageExtractor.getUsedVariables();
                 if (usedVars != null) {
                     for (var usedVar : usedVars) {
-                        usageCount[usedVar.getIndex()]++;
+                        insnUsageCount[usedVar.getIndex()]++;
                     }
                 }
                 if (insn instanceof NullConstantInstruction) {
@@ -428,26 +453,19 @@ public class WasmGCMethodGenerator implements BaseWasmFunctionRepository {
             }
             for (var phi : block.getPhis()) {
                 for (var input : phi.getIncomings()) {
-                    usageCount[input.getValue().getIndex()]++;
+                    phiUsageCount[input.getValue().getIndex()]++;
                 }
-            }
-        }
-
-        for (var i = 0; i < program.variableCount(); ++i) {
-            if (nulls[i]) {
-                if (usageCount[i] <= 1) {
-                    nulls[i] = false;
-                }
-            } else {
-                usageCount[i] = 0;
             }
         }
 
         var hasSomethingToUpdate = false;
-        for (var i = program.variableCount() - 1; i >= 0; --i) {
-            if (nulls[i] && usageCount[i] > 1) {
-                hasSomethingToUpdate = true;
-                break;
+        for (var i = 0; i < program.variableCount(); ++i) {
+            if (nulls[i]) {
+                if (insnUsageCount[i] == 0 || insnUsageCount[i] + phiUsageCount[i] <= 1) {
+                    nulls[i] = false;
+                } else {
+                    hasSomethingToUpdate = true;
+                }
             }
         }
         if (!hasSomethingToUpdate) {
@@ -459,8 +477,7 @@ public class WasmGCMethodGenerator implements BaseWasmFunctionRepository {
 
             @Override
             public Variable apply(Variable variable) {
-                if (variable.getIndex() >= nulls.length || !nulls[variable.getIndex()]
-                        || usageCount[variable.getIndex()] == 0) {
+                if (variable.getIndex() >= nulls.length || !nulls[variable.getIndex()]) {
                     return variable;
                 }
                 var nullConstant = new NullConstantInstruction();
@@ -475,26 +492,13 @@ public class WasmGCMethodGenerator implements BaseWasmFunctionRepository {
         for (var block : program.getBasicBlocks()) {
             for (var insn : block) {
                 if (insn instanceof NullConstantInstruction nullConst) {
-                    var variable = nullConst.getReceiver();
-                    if (variable.getIndex() < nulls.length && nulls[variable.getIndex()]
-                            && usageCount[variable.getIndex()] > 1) {
+                    var index = nullConst.getReceiver().getIndex();
+                    if (index < nulls.length && nulls[index] && phiUsageCount[index] == 0) {
                         insn.delete();
                     }
                 } else {
                     mapFunction.instruction = insn;
                     insn.acceptVisitor(mapper);
-                }
-            }
-            for (var phi : block.getPhis()) {
-                for (var input : phi.getIncomings()) {
-                    var index = input.getValue().getIndex();
-                    if (index < nulls.length && nulls[index] && usageCount[index]++ > 0) {
-                        var nullConstant = new NullConstantInstruction();
-                        nullConstant.setReceiver(program.createVariable());
-                        nullConstant.setLocation(locations[index]);
-                        input.setValue(nullConstant.getReceiver());
-                        input.getSource().getLastInstruction().insertPrevious(nullConstant);
-                    }
                 }
             }
         }
@@ -514,6 +518,9 @@ public class WasmGCMethodGenerator implements BaseWasmFunctionRepository {
     }
 
     private void addInitializerErase(MethodReader method, WasmFunction function) {
+        if (needsClassInitEntry(method.getOwnerName())) {
+            return;
+        }
         if (method.hasModifier(ElementModifier.STATIC) && method.getName().equals("<clinit>")
                 && method.parameterCount() == 0 && classInitInfo.isDynamicInitializer(method.getOwnerName())) {
             var classInfoStruct = classInfoProvider.reflectionTypes().classInfo();
@@ -558,6 +565,82 @@ public class WasmGCMethodGenerator implements BaseWasmFunctionRepository {
             );
         }
         return context;
+    }
+
+    public boolean needsClassInitEntry(String className) {
+        if (!runtimeAsync) {
+            return false;
+        }
+        var cls = classes.get(className);
+        return cls == null || cls.getAnnotations().get(StaticInit.class.getName()) == null;
+    }
+
+    public WasmFunction createClassInitEntry(String className) {
+        var classInfo = classInfoProvider.getClassInfo(className);
+        var baseName = names.suggestForClass(className);
+
+        var state = new WasmGlobal(names.topLevel(baseName + "@initState"), WasmType.INT32);
+        state.getInitialValue().add(new WasmInt32Constant(CLASS_INIT_NOT_STARTED));
+        module.globals.add(state);
+
+        var function = new WasmFunction(functionTypes.of(null));
+        function.setName(names.topLevel(baseName + "@init"));
+        function.setReferenced(true);
+        module.functions.add(function);
+
+        var clinit = forStaticMethod(new MethodReference(className, "<clinit>", ValueType.VOID));
+        var monitorEnter = forStaticMethod(MONITOR_ENTER);
+        var monitorExit = forStaticMethod(MONITOR_EXIT);
+        var classInfoStruct = classInfoProvider.reflectionTypes().classInfo();
+
+        var builder = function.getBody().builder();
+        emitClassObject(builder, classInfo);
+        builder.call(monitorEnter);
+
+        var exitBlock = builder.block();
+        exitBlock
+                .getGlobal(state)
+                .branch(exitBlock)
+                .i32Const(CLASS_INIT_IN_PROGRESS)
+                .setGlobal(state);
+
+        var doneBlock = exitBlock.block();
+        var caughtBlock = doneBlock.block(WasmType.EXN);
+        var tryCatch = caughtBlock.try_();
+        tryCatch.getCatches().add(new WasmCatchClause(null, true, caughtBlock.list));
+        tryCatch.getBody().builder()
+                .call(clinit)
+                .breakTo(doneBlock);
+        caughtBlock.unreachable();
+        doneBlock
+                .i32Const(CLASS_INIT_NOT_STARTED)
+                .setGlobal(state);
+        emitClassObject(doneBlock, classInfo);
+        doneBlock
+                .call(monitorExit)
+                .throw_(null);
+
+        exitBlock
+                .i32Const(CLASS_INIT_DONE)
+                .setGlobal(state)
+                .funcRef(getDummyInitializer())
+                .setGlobal(classInfo.getInitializerPointer());
+        if (classInfoStruct.initializerIndex() >= 0) {
+            exitBlock
+                    .getGlobal(classInfo.getPointer())
+                    .funcRef(getDummyInitializer())
+                    .structSet(classInfoStruct.structure(), classInfoStruct.initializerIndex());
+        }
+
+        emitClassObject(builder, classInfo);
+        builder.call(monitorExit);
+        return function;
+    }
+
+    private void emitClassObject(WasmInstructionBuilder builder, WasmGCClassInfo classInfo) {
+        builder
+                .getGlobal(classInfo.getPointer())
+                .call(classInfoProvider.reflectionTypes().classInfo().classObjectFunction());
     }
 
     public WasmFunction getDummyInitializer() {

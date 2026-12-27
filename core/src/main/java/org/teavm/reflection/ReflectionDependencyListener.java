@@ -75,6 +75,8 @@ import org.teavm.runtime.reflect.MethodInfo;
 
 public class ReflectionDependencyListener extends AbstractDependencyListener {
     private List<ReflectionSupplier> reflectionSuppliers;
+    private static final CallLocation CLASS_INIT_LOCATION = new CallLocation(
+            new MethodReference(ClassInfo.class, "initialize", void.class));
     private MethodReference fieldGet = new MethodReference(Field.class, "getWithoutCheck", Object.class, Object.class);
     private MethodReference fieldGetBoolean = new MethodReference(Field.class, "getBoolean", Object.class,
             boolean.class);
@@ -139,6 +141,7 @@ public class ReflectionDependencyListener extends AbstractDependencyListener {
     private Set<MethodReference> virtualMethods = new HashSet<>();
     private Set<MethodReference> virtualCallSites = new LinkedHashSet<>();
     private Set<String> classesFoundByName = new LinkedHashSet<>();
+    private DependencyNode classesFoundByNameNode;
     private Set<MethodReference> calledMethods = new HashSet<>();
     private Set<FieldReference> readFields = new HashSet<>();
     private Set<FieldReference> writtenFields = new HashSet<>();
@@ -195,6 +198,7 @@ public class ReflectionDependencyListener extends AbstractDependencyListener {
     @Override
     public void started(DependencyAgent agent) {
         allClasses = agent.createNode();
+        classesFoundByNameNode = agent.createNode();
         typesInReflectableSignaturesNode = agent.createNode();
         typesInThrownNode = agent.createNode();
         typesInGenericReflectableSignaturesNode = agent.createNode();
@@ -216,6 +220,7 @@ public class ReflectionDependencyListener extends AbstractDependencyListener {
                 if (reflectionSuppliers.stream().anyMatch(s -> s.isClassFoundByName(reflectionContext, className))) {
                     if (classesFoundByName.add(className)) {
                         agent.linkClass(className);
+                        classesFoundByNameNode.propagate(type);
                     }
                 }
             }
@@ -402,9 +407,8 @@ public class ReflectionDependencyListener extends AbstractDependencyListener {
             });
         } else if (method.getReference().equals(forName) || method.getReference().equals(forNameShort)) {
             method.getResult().propagate(agent.getType(ValueType.object("java.lang.Class")));
-            for (var className : classesFoundByName) {
-                method.getResult().getClassValueNode().propagate(agent.getType(ValueType.object(className)));
-            }
+            // Not just the classes found so far: most classes are reached after Class.forName
+            classesFoundByNameNode.connect(method.getResult().getClassValueNode());
         } else if (method.getReference().equals(fieldGetType)
                 || method.getReference().equals(METHOD_GET_RETURN_TYPE)) {
             method.getResult().propagate(agent.getType(ValueType.object("java.lang.Class")));
@@ -628,7 +632,7 @@ public class ReflectionDependencyListener extends AbstractDependencyListener {
                     method.getVariable(1).addConsumer(new InstanceGetConsumer(agent, field.getReference(),
                                 method, location, primitive));
                 }
-                linkClassIfNecessary(agent, field, location);
+                linkClassIfNecessary(agent, field);
             }
         });
     }
@@ -659,7 +663,7 @@ public class ReflectionDependencyListener extends AbstractDependencyListener {
                     method.getVariable(1).addConsumer(new InstanceSetConsumer(agent, field.getReference(),
                             method, location, primitive));
                 }
-                linkClassIfNecessary(agent, field, location);
+                linkClassIfNecessary(agent, field);
             }
         });
     }
@@ -774,7 +778,7 @@ public class ReflectionDependencyListener extends AbstractDependencyListener {
                             calledMethodDep.getVariable(0), infoLocation);
                     propagateGet(agent, calledMethod.getResultType(), calledMethodDep.getResult(),
                             method.getResult(), infoLocation);
-                    linkClassIfNecessary(agent, calledMethod, infoLocation);
+                    linkClassIfNecessary(agent, calledMethod);
                     calledMethods.add(calledMethod.getReference());
                 } else {
                     var virtual = !calledMethod.hasModifier(ElementModifier.FINAL)
@@ -991,9 +995,9 @@ public class ReflectionDependencyListener extends AbstractDependencyListener {
         }
     }
 
-    private void linkClassIfNecessary(DependencyAgent agent, MemberReader member, CallLocation location) {
+    private void linkClassIfNecessary(DependencyAgent agent, MemberReader member) {
         if (member.hasModifier(ElementModifier.STATIC)) {
-            agent.linkClass(member.getOwnerName()).initClass(location);
+            agent.linkClass(member.getOwnerName()).initClass(CLASS_INIT_LOCATION);
         }
     }
 

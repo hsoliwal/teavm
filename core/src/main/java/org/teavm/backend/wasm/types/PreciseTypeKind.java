@@ -1,5 +1,5 @@
 /*
- *  Copyright 2020 by Joerg Hohwiller
+ *  Copyright 2026 Alexey Andreev.
  *
  *  Licensed under the Apache License, Version 2.0 (the "License");
  *  you may not use this file except in compliance with the License.
@@ -13,17 +13,19 @@
  *  See the License for the specific language governing permissions and
  *  limitations under the License.
  */
-package org.teavm.classlib.java.lang;
+package org.teavm.backend.wasm.types;
 
-import org.teavm.classlib.java.lang.TThread.UncaughtExceptionHandler;
+public enum PreciseTypeKind {
+    VALUE,
+    ARRAY_UNWRAP,
+    NULL,
+    NULL_EXTERN,
+    NULL_ADDRESS;
 
-public class TDefaultUncaughtExceptionHandler implements UncaughtExceptionHandler {
-
-    @Override
-    public void uncaughtException(TThread t, Throwable e) {
-
-        // print to browser console by default
-        e.printStackTrace();
+    public boolean isNull() {
+        return switch (this) {
+            case NULL, NULL_EXTERN, NULL_ADDRESS -> true;
+            default -> false;
+        };
     }
-
 }

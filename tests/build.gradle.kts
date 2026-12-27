@@ -58,6 +58,7 @@ dependencies {
     testImplementation(project(":tools:junit"))
     testImplementation(project(":tools:browser-runner"))
     testImplementation(libs.hppc)
+    testImplementation(libs.asm)
     testImplementation(libs.rhino)
     testImplementation(libs.junit.jupiter.api)
     testImplementation(libs.junit.jupiter.params)
@@ -121,6 +122,12 @@ tasks.withType<Test>().configureEach {
     systemProperty("teavm.junit.wasm-gc.disasm", localProperties.get("teavm.tests.wasm-gc.disasm")
         .orElse("false").get())
 
+    // Whether to run tests on JVM in addition to TeaVM backends
+    systemProperty("teavm.junit.jvm", localProperties.get("teavm.tests.jvm").orElse("true").get())
+
+    // Checks IR invariants at some points of compilation pipeline, see ProgramChecker
+    systemProperty("teavm.checkIr", localProperties.get("teavm.tests.checkIr").orElse("false").get())
+
     systemProperty("teavm.junit.bootstrap-wasm-gc", bootstrapWasmGCEnabled.toString())
     systemProperty("teavm.junit.bootstrap-wasm-gc.runner", browser)
     if (bootstrapWasmGCEnabled) {
@@ -143,6 +150,11 @@ tasks.withType<Test>().configureEach {
     systemProperty("teavm.junit.c.envScript", optionalCommand("teavm.tests.c.envScript", defaultCEnvScript))
     systemProperty("teavm.junit.c.shortFileNames", localProperties.get("teavm.tests.c.shortFileNames")
         .getOrElse(isWindowsOs.toString()))
+
+    systemProperty("teavm.junit.c.runtimeAsync", localProperties.get("teavm.tests.c.runtimeAsync")
+        .orElse("true").get())
+    systemProperty("teavm.junit.wasm-gc.runtimeAsync", localProperties.get("teavm.tests.wasm-gc.runtimeAsync")
+        .orElse("false").get())
 
     val dependencies = configurations.testRuntimeClasspath.get()
             .incoming.resolutionResult.allDependencies
