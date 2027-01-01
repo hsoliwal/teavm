@@ -252,7 +252,7 @@ public final class GC {
 
     @Export(name = "teavm_gc_fixHeap")
     public static void fixHeap() {
-        if (freeChunks > 0) {
+        if (freeChunks > 0 && currentChunk.toAddress().isLessThan(currentChunkLimit)) {
             currentChunk.classReference = 0;
             currentChunk.size = (int) (currentChunkLimit.toLong() - currentChunk.toAddress().toLong());
         }
@@ -308,10 +308,20 @@ public final class GC {
     }
 
     private static void markFromStack() {
-        for (Address stackRoots = ShadowStack.getStackTop(); stackRoots != null;
-             stackRoots = ShadowStack.getNextStackFrame(stackRoots)) {
+        markFromStack(ShadowStack.getStackTop());
+        for (ShadowStack.rewindToFirstSuspendedStack(); ShadowStack.hasSuspendedStack();
+                ShadowStack.nextSuspendedStack()) {
+            var top = ShadowStack.getSuspendedStackTop();
+            if (top != null && top != ShadowStack.getStackTop()) {
+                markFromStack(top);
+            }
+        }
+    }
+
+    private static void markFromStack(Address top) {
+        for (var stackRoots = top; stackRoots != null; stackRoots = ShadowStack.getNextStackFrame(stackRoots)) {
             int count = ShadowStack.getStackRootCount(stackRoots);
-            Address stackRootsPtr = ShadowStack.getStackRootPointer(stackRoots);
+            var stackRootsPtr = ShadowStack.getStackRootPointer(stackRoots);
             while (count-- > 0) {
                 RuntimeObject obj = stackRootsPtr.getAddress().toStructure();
                 mark(obj);
@@ -588,7 +598,7 @@ public final class GC {
         RuntimeBuffer prevBuffer = null;
         while (buffer != null) {
             var next = buffer.nextRef;
-            if ((buffer.classReference & RuntimeObject.GC_MARKED) == 0) {
+            if (!isMarked(buffer)) {
                 freeBufferContent(buffer);
             } else {
                 if (prevBuffer == null) {
@@ -615,7 +625,7 @@ public final class GC {
                 var fieldOffset = cls.enumValues.toInt();
                 var fieldAddress = buffer.toAddress().add(fieldOffset).add(Address.sizeOf());
                 var dataAddress = fieldAddress.getAddress();
-                if (dataAddress == null) {
+                if (dataAddress != null) {
                     free(dataAddress);
                 }
                 return;
@@ -806,9 +816,20 @@ public final class GC {
     }
 
     private static void markStackRoots() {
-        Address relocationThreshold = currentChunkPointer.value.toAddress();
+        markStackRoots(ShadowStack.getStackTop());
+        for (ShadowStack.rewindToFirstSuspendedStack(); ShadowStack.hasSuspendedStack();
+                ShadowStack.nextSuspendedStack()) {
+            var top = ShadowStack.getSuspendedStackTop();
+            if (top != null && top != ShadowStack.getStackTop()) {
+                markStackRoots(top);
+            }
+        }
+    }
 
-        for (Address stackRoots = ShadowStack.getStackTop(); stackRoots != null;
+    private static void markStackRoots(Address top) {
+        var relocationThreshold = currentChunkPointer.value.toAddress();
+
+        for (Address stackRoots = top; stackRoots != null;
              stackRoots = ShadowStack.getNextStackFrame(stackRoots)) {
             int count = ShadowStack.getStackRootCount(stackRoots);
             Address stackRootsPtr = ShadowStack.getStackRootPointer(stackRoots);

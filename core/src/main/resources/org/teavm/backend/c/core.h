@@ -2,7 +2,7 @@
 #include <stdint.h>
 #include <math.h>
 #include "definitions.h"
-#include "uchar.h"
+#include "chartypes.h"
 #include "heapdump.h"
 #include "memory.h"
 #include "core_defs.h"
@@ -71,7 +71,7 @@ typedef struct TeaVM_Class {
 } TeaVM_Class;
 
 inline static int32_t teavm_primitiveKind(TeaVM_Class* cls) {
-    return (cls->flags >> 4) & 15;
+    return (cls->flags >> 5) & 15;
 }
 
 inline static int32_t teavm_enumConstantCount(TeaVM_Class* cls) {
@@ -87,7 +87,7 @@ inline static void* teavm_enumConstant(TeaVM_Class* cls, int32_t index) {
 }
 
 #ifdef TEAVM_CLASS_INIT_NEW_INSTANCE_USED
-    int32_t teavm_initNewInstance(void* cls, void* obj) {
+    static inline int32_t teavm_initNewInstance(void* cls, void* obj) {
         TeaVM_Class* castClass = (TeaVM_Class*) cls;
         if (castClass->initNewInstance == NULL) {
             return 0;
@@ -140,7 +140,7 @@ static inline void teavm_initializeClass(TeaVM_Class* cls, void (*initializer)()
 #endif
 
 #define TEAVM_PACK_CLASS(cls) ((int32_t) ((uintptr_t) ((char*) (cls) - teavm_beforeClasses) >> 3))
-#define TEAVM_UNPACK_CLASS(cls) ((TeaVM_Class*) (teavm_beforeClasses + ((cls) << 3)))
+#define TEAVM_UNPACK_CLASS(cls) ((TeaVM_Class*) (teavm_beforeClasses + ((uint32_t) (cls) << 3)))
 #define TEAVM_CLASS_OF(obj) (TEAVM_UNPACK_CLASS(((TeaVM_Object*) (obj))->header))
 #define TEAVM_AS(ptr, type) ((type*) (ptr))
 
@@ -180,9 +180,19 @@ static inline void teavm_initializeClass(TeaVM_Class* cls, void (*initializer)()
 #define TEAVM_ADDRESS_ADD(address, offset) ((char *) (address) + (offset))
 #define TEAVM_STRUCTURE_ADD(structure, address, offset) (((structure*) (address)) + offset)
 
-#define TEAVM_TO_BYTE(i) ((((i) << 24) >> 24))
-#define TEAVM_TO_SHORT(i) ((((i) << 16) >> 16))
+#define TEAVM_TO_BYTE(i) ((int32_t) (int8_t) (i))
+#define TEAVM_TO_SHORT(i) ((int32_t) (int16_t) (i))
 #define TEAVM_TO_CHAR(i) ((char16_t) (i))
+
+// Java integer arithmetic wraps around, while signed overflow in C is undefined behaviour
+#define TEAVM_ADD_I32(a, b) ((int32_t) ((uint32_t) (a) + (uint32_t) (b)))
+#define TEAVM_SUB_I32(a, b) ((int32_t) ((uint32_t) (a) - (uint32_t) (b)))
+#define TEAVM_MUL_I32(a, b) ((int32_t) ((uint32_t) (a) * (uint32_t) (b)))
+#define TEAVM_NEG_I32(a) ((int32_t) (UINT32_C(0) - (uint32_t) (a)))
+#define TEAVM_ADD_I64(a, b) ((int64_t) ((uint64_t) (a) + (uint64_t) (b)))
+#define TEAVM_SUB_I64(a, b) ((int64_t) ((uint64_t) (a) - (uint64_t) (b)))
+#define TEAVM_MUL_I64(a, b) ((int64_t) ((uint64_t) (a) * (uint64_t) (b)))
+#define TEAVM_NEG_I64(a) ((int64_t) (UINT64_C(0) - (uint64_t) (a)))
 
 #define TEAVM_PACK_MONITOR(ref) (((int32_t) ((uintptr_t) (ref) - (uintptr_t) teavm_gc_heapAddress) / sizeof(int)) \
     | 0x80000000)

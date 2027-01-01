@@ -20,6 +20,7 @@ import static org.teavm.junit.PropertyNames.OPTIMIZED;
 import static org.teavm.junit.PropertyNames.SOURCE_DIRS;
 import static org.teavm.junit.PropertyNames.WASM_GC_ENABLED;
 import static org.teavm.junit.PropertyNames.WASM_GC_RUNNER;
+import static org.teavm.junit.PropertyNames.WASM_GC_RUNTIME_ASYNC;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
@@ -92,6 +93,7 @@ class WebAssemblyGCPlatformSupport extends TestPlatformSupport<WasmGCTarget> {
             var target = new WasmGCTarget();
             target.setObfuscated(false);
             target.setStrict(true);
+            target.setRuntimeAsync(Boolean.parseBoolean(System.getProperty(WASM_GC_RUNTIME_ASYNC, "false")));
             target.setDebugInfo(true);
             target.setDebugInfoLevel(WasmDebugInfoLevel.DEOBFUSCATION);
             target.setDebugInfoLocation(WasmDebugInfoLocation.EMBEDDED);

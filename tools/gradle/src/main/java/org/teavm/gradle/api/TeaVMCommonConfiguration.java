@@ -34,6 +34,14 @@ public interface TeaVMCommonConfiguration {
     Property<Boolean> getAsyncEnabled();
 
     /**
+     * Whether threads are suspended and resumed by runtime ({@code true}) or by transforming async methods
+     * to state machines at compile time ({@code false}). Supported by C backend (default is {@code true})
+     * and WebAssembly GC backend (default is {@code false} regardless of the value in {@code all} configuration,
+     * since it requires JS Promise integration support from the browser). JavaScript backend ignores it.
+     */
+    Property<Boolean> getRuntimeAsync();
+
+    /**
      * Whether Java assertions ({@code assert} statements) should be removed from generated code.
      * When enabled, classes and methods reachable only from assertions are not included into
      * the output either.

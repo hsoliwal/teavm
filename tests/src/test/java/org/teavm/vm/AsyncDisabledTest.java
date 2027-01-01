@@ -39,12 +39,14 @@ public class AsyncDisabledTest {
 
     @Test
     public void errorReportedWhenDisabledWasmGC() {
-        checkErrorReported(WasmGCTarget::new);
+        checkErrorReported(() -> createWasmGCTarget(true));
+        checkErrorReported(() -> createWasmGCTarget(false));
     }
 
     @Test
     public void errorReportedWhenDisabledC() {
-        checkErrorReported(() -> new CTarget(new CNameProvider()));
+        checkErrorReported(() -> createCTarget(true));
+        checkErrorReported(() -> createCTarget(false));
     }
 
     @Test
@@ -54,13 +56,35 @@ public class AsyncDisabledTest {
 
     @Test
     public void noErrorWhenEnabledWasmGC() {
-        assertEquals(List.of(), compile(WasmGCTarget::new, SleepingProgram.class, true));
+        assertEquals(List.of(), compile(() -> createWasmGCTarget(true), SleepingProgram.class, true));
+        assertEquals(List.of(), compile(() -> createWasmGCTarget(false), SleepingProgram.class, true));
+    }
+
+    @Test
+    public void noErrorWhenEnabledC() {
+        assertEquals(List.of(), compile(() -> createCTarget(true), SleepingProgram.class, true));
+        assertEquals(List.of(), compile(() -> createCTarget(false), SleepingProgram.class, true));
     }
 
     @Test
     public void synchronizationAllowedWhenDisabled() {
         assertEquals(List.of(), compile(JavaScriptTarget::new, SynchronizedProgram.class, false));
-        assertEquals(List.of(), compile(WasmGCTarget::new, SynchronizedProgram.class, false));
+        assertEquals(List.of(), compile(() -> createWasmGCTarget(true), SynchronizedProgram.class, false));
+        assertEquals(List.of(), compile(() -> createWasmGCTarget(false), SynchronizedProgram.class, false));
+        assertEquals(List.of(), compile(() -> createCTarget(true), SynchronizedProgram.class, false));
+        assertEquals(List.of(), compile(() -> createCTarget(false), SynchronizedProgram.class, false));
+    }
+
+    private static WasmGCTarget createWasmGCTarget(boolean runtimeAsync) {
+        var target = new WasmGCTarget();
+        target.setRuntimeAsync(runtimeAsync);
+        return target;
+    }
+
+    private static CTarget createCTarget(boolean runtimeAsync) {
+        var target = new CTarget(new CNameProvider());
+        target.setRuntimeAsync(runtimeAsync);
+        return target;
     }
 
     private void checkErrorReported(Supplier<TeaVMTarget> target) {

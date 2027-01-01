@@ -119,9 +119,9 @@ public class CodeGenerationVisitor implements ExprVisitor, StatementVisitor {
             "allocateMultiArray", RuntimeClass.class, Address.class, int.class, RuntimeArray.class);
     private static final MethodReference THROW_EXCEPTION_METHOD = new MethodReference(ExceptionHandling.class,
             "throwException", Throwable.class, void.class);
-    private static final MethodReference MONITOR_ENTER = new MethodReference(Object.class, "monitorEnter",
+    static final MethodReference MONITOR_ENTER = new MethodReference(Object.class, "monitorEnter",
             Object.class, void.class);
-    private static final MethodReference MONITOR_EXIT = new MethodReference(Object.class, "monitorExit",
+    static final MethodReference MONITOR_EXIT = new MethodReference(Object.class, "monitorExit",
             Object.class, void.class);
     private static final MethodReference MONITOR_ENTER_SYNC = new MethodReference(Object.class, "monitorEnterSync",
             Object.class, void.class);
@@ -267,6 +267,26 @@ public class CodeGenerationVisitor implements ExprVisitor, StatementVisitor {
                     writer.print(")");
                     return;
 
+                case ADD:
+                case SUBTRACT:
+                case MULTIPLY: {
+                    var macroType = integerMacroSuffix(expr.getType());
+                    if (macroType != null) {
+                        var macro = switch (expr.getOperation()) {
+                            case ADD -> "TEAVM_ADD_";
+                            case SUBTRACT -> "TEAVM_SUB_";
+                            default -> "TEAVM_MUL_";
+                        };
+                        writer.print(macro).print(macroType).print("(");
+                        expr.getFirstOperand().acceptVisitor(this);
+                        writer.print(", ");
+                        expr.getSecondOperand().acceptVisitor(this);
+                        writer.print(")");
+                        return;
+                    }
+                    break;
+                }
+
                 case MODULO: {
                     switch (expr.getType()) {
                         case FLOAT:
@@ -358,6 +378,17 @@ public class CodeGenerationVisitor implements ExprVisitor, StatementVisitor {
         }
     }
 
+    private static String integerMacroSuffix(OperationType type) {
+        if (type == null) {
+            return null;
+        }
+        return switch (type) {
+            case INT -> "I32";
+            case LONG -> "I64";
+            default -> null;
+        };
+    }
+
     /**
      * Java takes only lower 5 or 6 bits of shift amount, while in C shift by amount greater than or equal
      * to bit width is undefined behaviour.
@@ -394,12 +425,17 @@ public class CodeGenerationVisitor implements ExprVisitor, StatementVisitor {
                 expr.getOperand().acceptVisitor(this);
                 writer.print(")");
                 break;
-            case NEGATE:
-                writer.print("(");
-                writer.print("-");
+            case NEGATE: {
+                var macroType = integerMacroSuffix(expr.getType());
+                if (macroType != null) {
+                    writer.print("TEAVM_NEG_").print(macroType).print("(");
+                } else {
+                    writer.print("(-");
+                }
                 expr.getOperand().acceptVisitor(this);
                 writer.print(")");
                 break;
+            }
             case LENGTH:
                 writer.print("TEAVM_ARRAY_LENGTH(");
                 visitReference(expr.getOperand());
@@ -1542,7 +1578,7 @@ public class CodeGenerationVisitor implements ExprVisitor, StatementVisitor {
             withCallSite();
         }
 
-        MethodReference methodRef = async ? MONITOR_ENTER : MONITOR_ENTER_SYNC;
+        MethodReference methodRef = async || context.isRuntimeAsync() ? MONITOR_ENTER : MONITOR_ENTER_SYNC;
         classContext.importMethod(methodRef, true);
         writer.print(names.forMethod(methodRef)).print("(");
         statement.getObjectRef().acceptVisitor(this);
@@ -1566,7 +1602,7 @@ public class CodeGenerationVisitor implements ExprVisitor, StatementVisitor {
             withCallSite();
         }
 
-        MethodReference methodRef = async ? MONITOR_EXIT : MONITOR_EXIT_SYNC;
+        MethodReference methodRef = async || context.isRuntimeAsync() ? MONITOR_EXIT : MONITOR_EXIT_SYNC;
         classContext.importMethod(methodRef, true);
         writer.print(names.forMethod(methodRef)).print("(");
         statement.getObjectRef().acceptVisitor(this);

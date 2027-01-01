@@ -33,7 +33,6 @@ import org.teavm.runtime.Fiber;
 import org.teavm.vm.TeaVM;
 
 public class EntryPointTransformation implements ClassHolderTransformer {
-    private static final MethodDescriptor MAIN_METHOD = new MethodDescriptor("main", String[].class, void.class);
     private String entryPoint;
     private String entryPointName;
 
@@ -53,12 +52,6 @@ public class EntryPointTransformation implements ClassHolderTransformer {
                 generateMainMethodCaller(mainMethod, cls, context);
             }
         } else if (cls.getName().equals(Fiber.class.getName())) {
-            var setCurrentThread = cls.getMethod(new MethodDescriptor("setCurrentThread", Thread.class, void.class));
-            setCurrentThread.getModifiers().remove(ElementModifier.NATIVE);
-            var pe = ProgramEmitter.create(setCurrentThread, context.getHierarchy());
-            pe.invoke(Thread.class, "setCurrentThread", pe.var(1, Thread.class));
-            pe.exit();
-
             var mainMethod = getMainMethod(context.getHierarchy().getClassSource().get(entryPoint));
             if (mainMethod == null) {
                 return;
@@ -66,12 +59,12 @@ public class EntryPointTransformation implements ClassHolderTransformer {
 
             var runMain = cls.getMethod(new MethodDescriptor("runMain", String[].class, void.class));
             runMain.getModifiers().remove(ElementModifier.NATIVE);
-            pe = ProgramEmitter.create(runMain, context.getHierarchy());
+            var pe = ProgramEmitter.create(runMain, context.getHierarchy());
             var args = mainMethod.parameterCount() == 1
                     ? new ValueEmitter[] { pe.var(1, String[].class) }
                     : new ValueEmitter[0];
             if (mainMethod.hasModifier(ElementModifier.STATIC)) {
-                pe.invoke(new MethodReference(entryPoint, MAIN_METHOD), args);
+                pe.invoke(new MethodReference(entryPoint, mainMethod.getDescriptor()), args);
             } else {
                 pe.construct(entryPoint).invokeSpecial("main", args);
             }
